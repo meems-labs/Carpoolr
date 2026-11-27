@@ -28,7 +28,12 @@ spec:
             - name: ConnectionStrings__Default
               valueFrom:
                 secretKeyRef:
-                  name: carpoolr-database
+                  # v2 zeigt auf postgres-staging. Vorher stand hier
+                  # `carpoolr-database` (alte eigene Instanz) - die
+                  # Migration lief dadurch gegen die falsche DB, und der
+                  # API-Pod scheiterte danach am Readiness-Check
+                  # ("pending migrations"), weil die neue Instanz leer blieb.
+                  name: carpoolr-database-v2
                   key: ConnectionStrings__Default
           resources:
             requests:
