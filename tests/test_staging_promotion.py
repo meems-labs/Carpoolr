@@ -23,8 +23,8 @@ class StagingPromotionTests(unittest.TestCase):
         self.staging.parent.mkdir(parents=True)
         self.original = (
             "images:\n"
-            "  - name: ghcr.io/meems-labs/carpoolr-api\n    newTag: develop\n"
-            "  - name: ghcr.io/meems-labs/carpoolr-web\n    newTag: develop\n"
+            "  - name: registry.splashmich.net/meems-labs/carpoolr-api\n    newTag: develop\n"
+            "  - name: registry.splashmich.net/meems-labs/carpoolr-web\n    newTag: develop\n"
         )
         self.staging.write_text(self.original, encoding="utf-8")
         self.production = self.root / "deploy/kubernetes/overlays/production/kustomization.yaml"
