@@ -8,7 +8,7 @@ resources:
   - ingress.yaml
 
 images:
-  - name: ghcr.io/meems-labs/carpoolr-api
+  - name: registry.splashmich.net/meems-labs/carpoolr-api
     newTag: main
-  - name: ghcr.io/meems-labs/carpoolr-web
+  - name: registry.splashmich.net/meems-labs/carpoolr-web
     newTag: main

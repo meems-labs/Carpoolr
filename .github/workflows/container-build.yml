@@ -1,3 +1,7 @@
+# Builds and pushes the api and web images to the local Zot registry
+# (registry.splashmich.net). Requires the repository secrets ZOT_CI_USER and
+# ZOT_CI_PASSWORD; the registry host is hardcoded so an empty ZOT_REGISTRY
+# can never fall back to Docker Hub.
 name: Build and Publish Container Images
 
 on:
@@ -5,14 +9,25 @@ on:
     branches:
       - main
       - develop
+    paths-ignore:
+      - deploy/kubernetes/overlays/staging/kustomization.yaml
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
+
+concurrency:
+  group: container-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
   build:
+    needs: checks
     runs-on: ubuntu-latest
 
     strategy:
@@ -31,12 +46,14 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to GHCR
+      - name: Log in to Zot registry
         uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          # Fixed host: an empty `ZOT_REGISTRY` secret would make login-action
+          # default to Docker Hub and send the ZOT_* credentials there.
+          registry: registry.splashmich.net
+          username: ${{ secrets.ZOT_CI_USER }}
+          password: ${{ secrets.ZOT_CI_PASSWORD }}
 
       - name: Build and push image
         uses: docker/build-push-action@v6
@@ -45,7 +62,39 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/carpoolr-${{ matrix.name }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository_owner }}/carpoolr-${{ matrix.name }}:${{ github.sha }}
+            registry.splashmich.net/meems-labs/carpoolr-${{ matrix.name }}:${{ github.ref_name }}
+            registry.splashmich.net/meems-labs/carpoolr-${{ matrix.name }}:${{ github.sha }}
           build-args: |
             VITE_API_BASE_URL=/api
+
+  promote-staging:
+    name: Promote tested images to staging
+    needs: build
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout built source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Update staging image revisions
+        env:
+          IMAGE_REVISION: ${{ github.sha }}
+        run: |
+          git fetch origin develop
+          if [ "$(git rev-parse origin/develop)" != "$IMAGE_REVISION" ]; then
+            echo "A newer develop commit exists; its build owns the next staging promotion."
+            exit 0
+          fi
+          python3 scripts/update-staging-images.py "$IMAGE_REVISION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add deploy/kubernetes/overlays/staging/kustomization.yaml
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "deploy(staging): promote tested images $IMAGE_REVISION"
+          git push origin HEAD:develop
