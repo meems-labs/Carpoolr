@@ -53,10 +53,10 @@ spec:
       restartPolicy: Never
       serviceAccountName: carpoolr-db-bootstrap
       imagePullSecrets:
-        - name: ghcr-pull
+        - name: zot-pull
       containers:
         - name: bootstrap
-          image: ghcr.io/meems-labs/carpoolr-api:develop
+          image: registry.splashmich.net/meems-labs/carpoolr-api:develop
           imagePullPolicy: Always
           args: [--bootstrap-staging-database]
           env:

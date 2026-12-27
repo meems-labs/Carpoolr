@@ -15,7 +15,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       imagePullSecrets:
-        - name: ghcr-pull
+        - name: zot-pull
       securityContext:
         # nginx-unprivileged runs as uid/gid 101. Declaring it here rather than
         # relying on the image's USER means the kubelet enforces it: the
@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: web
-          image: ghcr.io/meems-labs/carpoolr-web:fa6d7ac
+          image: registry.splashmich.net/meems-labs/carpoolr-web:fa6d7ac
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

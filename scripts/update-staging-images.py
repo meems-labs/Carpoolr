@@ -15,7 +15,7 @@ def main() -> None:
     )
     source = path.read_text(encoding="utf-8")
     for image in ("carpoolr-api", "carpoolr-web"):
-        pattern = rf"(- name: ghcr\.io/meems-labs/{image}\s+newTag: )[^\s]+"
+        pattern = rf"(- name: registry\.splashmich\.net/meems-labs/{image}\s+newTag: )[^\s]+"
         source, count = re.subn(pattern, lambda match: match[1] + sys.argv[1], source)
         if count != 1:
             raise SystemExit(f"Expected exactly one staging image declaration for {image}.")

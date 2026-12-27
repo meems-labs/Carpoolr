@@ -15,10 +15,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       imagePullSecrets:
-        - name: ghcr-pull
+        - name: zot-pull
       containers:
         - name: api
-          image: ghcr.io/meems-labs/carpoolr-api:fa6d7ac
+          image: registry.splashmich.net/meems-labs/carpoolr-api:fa6d7ac
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

@@ -14,10 +14,10 @@ spec:
       restartPolicy: Never
       automountServiceAccountToken: false
       imagePullSecrets:
-        - name: ghcr-pull
+        - name: zot-pull
       containers:
         - name: migrate
-          image: ghcr.io/meems-labs/carpoolr-api:develop
+          image: registry.splashmich.net/meems-labs/carpoolr-api:develop
           imagePullPolicy: Always
           args: [--migrate]
           env:
