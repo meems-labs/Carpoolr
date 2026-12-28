@@ -7,6 +7,9 @@ resources:
   - ../../base
   - ingress.yaml
 
+patches:
+  - path: api-disabled.patch.yaml
+
 images:
   - name: registry.splashmich.net/meems-labs/carpoolr-api
     newTag: main
