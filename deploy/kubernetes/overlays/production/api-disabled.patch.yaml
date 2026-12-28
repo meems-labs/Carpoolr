@@ -1,0 +1,12 @@
+# Production hat keine Auth-Konfiguration (Authentication:Authority/Audience)
+# und keine ConnectionStrings:Default. DemoMode ist ausserhalb Staging verboten,
+# daher startet carpoolr-api nicht (Exit 139 / CrashLoop). Bewusst auf 0
+# skalieren statt loeschen; carpoolr-web bleibt unveraendert erreichbar.
+# Reaktivieren, sobald Auth- und DB-Konfiguration in Production existieren.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: carpoolr-api
+  namespace: staging
+spec:
+  replicas: 0
