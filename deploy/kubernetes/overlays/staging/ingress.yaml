@@ -5,6 +5,9 @@ metadata:
   namespace: staging
   annotations:
     argocd.argoproj.io/ignore-healthcheck: "true"
+    # forwardAuth auf oauth2-proxy-carpoolr (--allowed-group=/staging-carpoolr);
+    # Middleware `staging-auth-carpoolr` liegt in k3s-infra, Namespace staging.
+    traefik.ingress.kubernetes.io/router.middlewares: staging-staging-auth-carpoolr@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
