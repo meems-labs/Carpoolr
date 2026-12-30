@@ -161,7 +161,25 @@ jobs:
           else
             IMAGE="${IMAGE_REF}:ci-${SHA}"
           fi
-          docker run -d --name smoke -p 8080:8080 "$IMAGE"
+          # nginx resolves `proxy_pass http://carpoolr-api:8080/` at config load
+          # time and aborts startup (`host not found in upstream
+          # "carpoolr-api"`) when the API Service name does not resolve; there
+          # is no API container in this smoke job, so map the name to loopback.
+          docker run -d --name smoke -p 8080:8080 \
+            --add-host carpoolr-api:127.0.0.1 "$IMAGE"
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::group::smoke container diagnostics"
+              docker ps -a --filter name=smoke || true
+              docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' smoke || true
+              docker logs smoke 2>&1 | tail -50 || true
+              echo "::endgroup::"
+            fi
+            docker rm -f smoke >/dev/null 2>&1 || true
+            return "$rc"
+          }
+          trap cleanup EXIT
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8080/healthz >/dev/null && break
             sleep 1
@@ -169,7 +187,6 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz)" = "200"
           curl -fsS http://127.0.0.1:8080/healthz
           docker logs smoke | tail -20
-          docker rm -f smoke
 
       - name: Smoke-test the api image
         if: matrix.name == 'api'
