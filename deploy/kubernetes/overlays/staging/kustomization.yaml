@@ -20,6 +20,6 @@ patches:
 
 images:
   - name: registry.splashmich.net/meems-labs/carpoolr-api
-    newTag: 8edd48123602fe7e313ca3add599b8eaf35cd1f1
+    newTag: cae138fe4897eb6434e7bb8b28cee06ac8d511ac
   - name: registry.splashmich.net/meems-labs/carpoolr-web
-    newTag: 8edd48123602fe7e313ca3add599b8eaf35cd1f1
+    newTag: cae138fe4897eb6434e7bb8b28cee06ac8d511ac
