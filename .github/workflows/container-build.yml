@@ -2,10 +2,27 @@
 # (registry.splashmich.net). Requires the repository secrets ZOT_CI_USER and
 # ZOT_CI_PASSWORD; the registry host is hardcoded so an empty ZOT_REGISTRY
 # can never fall back to Docker Hub.
+#
+# Tag convention:
+#   push to main/develop -> :<branch> + :sha-<short 7> + :sha-<full 40>
+#   workflow_dispatch    -> :<sanitized-ref-name> + :sha-<short 7> + :sha-<full 40>
+#                           (never promotes to staging)
+#   same-repo PR         -> :pr-<nr> + :pr-<nr>-<short 7> + :sha-<short 7>
+#                           + :sha-<full 40>
+#   fork PR              -> local load build, smoke-tested, never published
+#
+# The full 40-char SHA tag is what scripts/update-staging-images.py pins into
+# deploy/kubernetes/overlays/staging/kustomization.yaml on develop.
 name: Build and Publish Container Images
 
 on:
   push:
+    branches:
+      - main
+      - develop
+    paths-ignore:
+      - deploy/kubernetes/overlays/staging/kustomization.yaml
+  pull_request:
     branches:
       - main
       - develop
@@ -29,6 +46,10 @@ jobs:
   build:
     needs: checks
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      IMAGE: registry.splashmich.net/meems-labs/carpoolr-${{ matrix.name }}
 
     strategy:
       fail-fast: false
@@ -41,13 +62,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to Zot registry
-        uses: docker/login-action@v3
+        # Publishable runs only: pushes and pull requests from this repository.
+        # Fork PRs receive no ZOT_* secrets and never publish; their code stays
+        # out of the registry and is smoke-tested from the local build instead.
+        if: >
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           # Fixed host: an empty `ZOT_REGISTRY` secret would make login-action
           # default to Docker Hub and send the ZOT_* credentials there.
@@ -55,28 +82,220 @@ jobs:
           username: ${{ secrets.ZOT_CI_USER }}
           password: ${{ secrets.ZOT_CI_PASSWORD }}
 
-      - name: Build and push image
-        uses: docker/build-push-action@v6
+      - name: Build and push by digest
+        id: push
+        # Publishable runs build exactly once and push the result by content
+        # digest. buildx cannot combine a registry push with `load`, so the
+        # image never enters the local daemon here: the smoke tests below pull
+        # this exact digest from the registry, and the tag step afterwards
+        # points every derived tag at the same digest. Tested digest ==
+        # published digest by construction.
+        if: >
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: true
-          tags: |
-            registry.splashmich.net/meems-labs/carpoolr-${{ matrix.name }}:${{ github.ref_name }}
-            registry.splashmich.net/meems-labs/carpoolr-${{ matrix.name }}:${{ github.sha }}
           build-args: |
             VITE_API_BASE_URL=/api
+          platforms: linux/amd64
+          provenance: true
+          sbom: true
+          # Digest-only push: `push: true` must not be combined with
+          # `push-by-digest`. Tags are attached afterwards by imagetools.
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build locally (fork PR, no registry push)
+        id: local
+        # Fork PRs receive no ZOT_* secrets and never publish. They get one
+        # `load` build in the local daemon, which the same smoke tests run.
+        if: >
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name != github.repository
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          build-args: |
+            VITE_API_BASE_URL=/api
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: |
+            ${{ env.IMAGE }}:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Resolve smoke-test image
+        id: target
+        # The only place the smoke test learns about `steps.push`: the digest
+        # reference lives in a step that is skipped on fork PRs, so the fork
+        # path never depends on the (skipped) digest push output.
+        if: >
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_REF: ${{ env.IMAGE }}
+        run: |
+          set -euo pipefail
+          [ -n "$DIGEST" ] || { echo "digest push produced no digest" >&2; exit 1; }
+          echo "image=${IMAGE_REF}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test the web image
+        if: matrix.name == 'web'
+        # Publishable runs pull the exact digest pushed to Zot above; fork PRs
+        # smoke-test their local `load` build instead.
+        env:
+          PUBLISHED_IMAGE: ${{ steps.target.outputs.image }}
+          IMAGE_REF: ${{ env.IMAGE }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PUBLISHED_IMAGE}" ]; then
+            IMAGE="${PUBLISHED_IMAGE}"
+            docker pull "$IMAGE"
+          else
+            IMAGE="${IMAGE_REF}:ci-${SHA}"
+          fi
+          # nginx resolves `proxy_pass http://carpoolr-api:8080/` at config load
+          # time and aborts startup (`host not found in upstream
+          # "carpoolr-api"`) when the API Service name does not resolve; there
+          # is no API container in this smoke job, so map the name to loopback.
+          docker run -d --name smoke -p 8080:8080 \
+            --add-host carpoolr-api:127.0.0.1 "$IMAGE"
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::group::smoke container diagnostics"
+              docker ps -a --filter name=smoke || true
+              docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' smoke || true
+              docker logs smoke 2>&1 | tail -50 || true
+              echo "::endgroup::"
+            fi
+            docker rm -f smoke >/dev/null 2>&1 || true
+            return "$rc"
+          }
+          trap cleanup EXIT
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null && break
+            sleep 1
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz)" = "200"
+          curl -fsS http://127.0.0.1:8080/healthz
+          docker logs smoke | tail -20
+
+      - name: Smoke-test the api image
+        if: matrix.name == 'api'
+        # `/healthz` is an anonymous liveness endpoint without a database query
+        # (apps/api/Controllers/HealthController.cs:6-16). The documented
+        # no-login test configuration (README.md:82) sets Staging + demo mode;
+        # DemoMode is rejected outside Staging (AuthenticationExtensions.cs:21)
+        # and skips the JWT authority requirement. The synthetic connection
+        # string only satisfies the startup configuration check
+        # (Program.cs:37-39); nothing connects to a database for this probe.
+        env:
+          PUBLISHED_IMAGE: ${{ steps.target.outputs.image }}
+          IMAGE_REF: ${{ env.IMAGE }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PUBLISHED_IMAGE}" ]; then
+            IMAGE="${PUBLISHED_IMAGE}"
+            docker pull "$IMAGE"
+          else
+            IMAGE="${IMAGE_REF}:ci-${SHA}"
+          fi
+          docker run -d --name smoke -p 8080:8080 \
+            -e ASPNETCORE_ENVIRONMENT=Staging \
+            -e DemoMode__Enabled=true \
+            -e ConnectionStrings__Default='Host=127.0.0.1;Port=5432;Database=carpoolr_smoke;Username=smoke;Password=local-smoke-only' \
+            "$IMAGE"
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null && break
+            sleep 1
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz)" = "200"
+          curl -fsS http://127.0.0.1:8080/healthz
+          docker logs smoke | tail -20
+          docker rm -f smoke
+
+      - name: Compute publication tags
+        id: tags
+        if: >
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        # The tag list reaches the shell via env, never as direct `${{ }}`
+        # interpolation inside `run:` (workflow-injection hardening).
+        # On pull_request `github.ref_name` is `<nr>/merge`, which is not a
+        # valid Docker tag, so PRs use `pr-<nr>` instead of the branch name.
+        # workflow_dispatch can run from any branch (`feature/foo`), so the
+        # non-PR ref name is sanitized to the Docker tag charset
+        # [A-Za-z0-9_.-] (each invalid byte becomes `-`, leading `.`/`-`
+        # stripped, capped at 128 chars). `main` and `develop` pass through
+        # unchanged, so push builds keep `:<branch>` exactly.
+        env:
+          IMAGE_REF: ${{ env.IMAGE }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tags=()
+          if [ -n "$PR_NUMBER" ]; then
+            tags+=("${IMAGE_REF}:pr-${PR_NUMBER}")
+          else
+            branch_tag="$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/^[.-]*//' | cut -c1-128)"
+            [ -n "$branch_tag" ] || { echo "cannot derive a Docker tag from ref name" >&2; exit 1; }
+            tags+=("${IMAGE_REF}:${branch_tag}")
+          fi
+          tags+=("${IMAGE_REF}:sha-${SHA:0:7}")
+          tags+=("${IMAGE_REF}:sha-${SHA}")
+          if [ -n "$PR_NUMBER" ]; then
+            tags+=("${IMAGE_REF}:pr-${PR_NUMBER}-${SHA:0:7}")
+          fi
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Tag the tested digest
+        if: >
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        # Only the derived tags are published; no build happens here. The tags
+        # are attached to the exact digest that was pushed and smoke-tested
+        # above (with its provenance/SBOM attestations), so concurrent pushes
+        # cannot mix tags and the tested image is the published image.
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_REF: ${{ env.IMAGE }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            args+=(--tag "$ref")
+          done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "${IMAGE_REF}@${DIGEST}"
 
   promote-staging:
     name: Promote tested images to staging
     needs: build
-    if: github.ref == 'refs/heads/develop'
+    # Only a push to develop promotes: workflow_dispatch on develop must still
+    # build and tag, but never update staging kustomization or push develop.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Checkout built source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
 
